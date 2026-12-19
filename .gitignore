@@ -2,6 +2,7 @@
 venv/
 .venv/
 .env
+.vscode/
 
 # 2. Ignore heavy data files, BUT keep your mock testing data visible
 data/*.csv

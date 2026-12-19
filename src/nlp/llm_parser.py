@@ -19,6 +19,20 @@ class LLMResponseSchema(BaseModel):
     actions: List[Literal['mean', 'sum', 'max', 'min', 'plot', 'why', 'predict']] = Field(description="Operations needed.")
     filters: List[FilterCondition] = Field(description="List of structural filter conditions extracted from the query.")
     plan: List[Literal['calculate_stats', 'visualization', 'explainable_ai', 'prediction']] = Field(description="The execution steps.")
+    target_column: str = Field(
+    description="Exact numeric prediction or explanation target, "
+                "or an empty string if not required."
+    ) 
+
+    excluded_features: List[str] = Field(
+    description="Exact dataset columns explicitly excluded "
+                "from ML training by the user."
+    )
+
+    chart_type: Literal["auto", "bar"] = Field(
+    description="Use bar for explicit bar chart requests, "
+                "otherwise use auto."
+    )
 
 
 class LLMParser:
@@ -35,9 +49,24 @@ class LLMParser:
         available_columns = list(self.metadata.get('columns', {}).keys())
 
         prompt = f"""
-        You are the NLP engine for whyanalyst.ai. Map this query to the dataset parameters.
+        You are the NLP engine for whyanalyst.ai.
+        Convert the user query into a structured execution plan.
 
         Available Dataset Columns: {available_columns}
+
+        Rules:
+        1. Only use exact column names from the available dataset.
+        2. Never invent a column.
+        3. For prediction and explainable AI, identify the requested
+           numeric outcome in target_column.
+        4. For statistical queries, target_column can be empty.
+        5. For a visualization, include both calculate_stats
+           and visualization in the plan.
+        6. For grouped bar charts, include an aggregation action.
+           Default to sum for grouped totals when appropriate.
+        7. Put explicitly excluded features in excluded_features.
+        8. Use an empty list if no features are explicitly excluded.
+        9. Use chart_type "bar" for a bar chart, otherwise "auto".
 
         User Query: "{query}"
         """
@@ -70,7 +99,7 @@ class LLMParser:
         if response.text is None:
             raise ValueError("Gemini returned an empty response.")
         
-        parsed_json = json.loads(response.text)
+        parsed_json = LLMResponseSchema.model_validate_json(response.text).model_dump()
         parsed_json["original_query"] = query
 
         return parsed_json

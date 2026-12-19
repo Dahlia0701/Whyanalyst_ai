@@ -8,6 +8,7 @@ from src.analytics.plotter import Plotter
 from src.ml.pipeline import MLPipeline
 from src.ml.predictor import Predictor
 from src.ml.explainer import Explainer
+import plotly.graph_objects as go
 
 def run_analysis_pipeline(df: pd.DataFrame, metadata: dict, user_query: str, new_df: Optional[pd.DataFrame] = None) -> dict:
     """
@@ -33,12 +34,24 @@ def run_analysis_pipeline(df: pd.DataFrame, metadata: dict, user_query: str, new
 
     # 1. EXECUTION FLOW: Run text query completely through your Gemini engine
     parsed = llm_parser.parse_query(user_query)
-    plan = parsed.get('plan', [])
+    plan = set(parsed.get("plan", []))
+    if "plot" in parsed.get("actions", []):
+     plan.add("visualization")
+    if "visualization" in plan:
+     plan.add("calculate_stats")
+    print("Parsed query:", parsed)
+    print("Execution plan:", plan)
     response_data["summary"] = parsed.get('explanation', 'Analysis processed successfully.')
 
     # 2. ROUTER: Analytics and Plotter Engine Loop
     if 'calculate_stats' in plan:
-        actions_to_run = parsed['actions'] if parsed['actions'] else ['mean']
+        actions_to_run = [action for action in parsed.get("actions", [])
+        if action in ["mean", "sum", "max", "min"]]
+
+        if not actions_to_run:
+         actions_to_run = [
+            "sum" if "visualization" in plan else "mean"
+        ]
         
         target = None
         group = None
@@ -80,15 +93,42 @@ def run_analysis_pipeline(df: pd.DataFrame, metadata: dict, user_query: str, new
                         "action": action,
                         "data": reset_result.to_dict(orient="records")
                     })
-                    
-                    # Convert interactive plots directly to native JSON layout formats
-                    if 'visualization' in plan:
-                        fig = plotter.create_chart(reset_result, target, group, action)
-                        if fig:
-                            response_data["charts"].append({
-                                "action": action,
-                                "plotly_json": pio.to_json(fig) #this line compresses a numeric array to bdata (feature of Plotly 6.0+)
-                            })
+
+                if "visualization" in plan:
+                    if group and parsed.get("chart_type") == "bar":
+                        grouped = (filtered_df.groupby(group)[target]
+                                   .agg(action)
+                                   .reset_index())
+                        fig = go.Figure(data=[go.Bar(
+                            x=grouped[group].astype(str).tolist(),
+                            y=grouped[target].tolist()
+                        )])
+
+                        fig.update_layout(title=f"{action.title()} of {target} by {group}",
+                            xaxis_title=group,
+                            yaxis_title=target,
+                            template="plotly_white"
+                            )
+
+                    elif isinstance(result, (pd.DataFrame, pd.Series)):
+                        fig = plotter.create_chart(
+                        result.reset_index(),
+                        target,
+                        group,
+                        action
+                        )
+
+                    else:
+                     raise ValueError("Cannot create a grouped chart from this result.")
+
+                    if fig is None:
+                        raise ValueError("Chart generation failed.")
+
+                    response_data["charts"].append({
+                    "action": action,
+                    "plotly_json": pio.to_json(fig)
+                    })
+
                 #single numeric value 
                 elif isinstance(result, (int, float)) or pd.api.types.is_number(result):
     
@@ -112,9 +152,19 @@ def run_analysis_pipeline(df: pd.DataFrame, metadata: dict, user_query: str, new
         pipeline = MLPipeline(metadata)
         
         # Safe fallback targets for training passes
-        target_col = "Profit" if "Profit" in df.columns else "Sales"
+        target_col = parsed.get("target_column")
+
+        if not target_col or target_col not in df.columns:
+            raise ValueError(
+                f"Please specify a valid prediction target. "
+                f"Available columns: {list(df.columns)}"
+                )
+        if not pd.api.types.is_numeric_dtype(df[target_col]):
+            raise ValueError(
+                f"Target '{target_col}' must be numeric for regression.")
         
-        Xtrain, Xvalid, ytrain, yvalid, preprocessor = pipeline.prepare_data(df, target_col)
+        
+        Xtrain, Xvalid, ytrain, yvalid, preprocessor = (pipeline.prepare_data(df, target_col,  excluded_features=parsed.get("excluded_features", [])))
 
         predictor = Predictor(preprocessor)
         predictor.train(Xtrain, ytrain, Xvalid, yvalid)
