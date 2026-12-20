@@ -27,19 +27,21 @@ class Explainer:
         return shap_values,X_proc
 
     def get_contributions(self, shap_values, direction="global", top_n=10):
-        """Single source of truth for feature/impact pairs — used by both the chart and the narrative."""
         if direction == "global":
             abs_importance = np.abs(shap_values).mean(axis=0)
-            signed_avg = shap_values.mean(axis=0)
             df = pd.DataFrame({
                 'feature': self.features,
                 'impact': abs_importance,
-                'typical_effect': np.where(signed_avg > 0, 'increases profit', 'decreases profit')
             })
             df = df.sort_values('impact', ascending=False).head(top_n)
             
         else:
-            avg_imp = shap_values.mean(axis=0)
+            if direction == "positive":
+              avg_imp = np.maximum(shap_values, 0).mean(axis=0)
+            elif direction == "negative":
+              avg_imp = np.minimum(shap_values, 0).mean(axis=0)
+            else:
+              raise ValueError("Invalid explanation direction")
             df = pd.DataFrame({'feature': self.features, 'impact': avg_imp})
             df = df[df['impact'] > 0] if direction == "positive" else df[df['impact'] < 0]
             df = df.sort_values('impact', ascending=(direction == "negative")).head(top_n)
@@ -53,7 +55,7 @@ class Explainer:
         df = df.sort_values('abs_impact', ascending=False).head(top_n).drop(columns='abs_impact')
         return df.to_dict('records')
 
-    def generate_narrative(self, contributions: list[dict],record_context: Optional[dict]=None) -> str:
+    def generate_narrative(self, contributions: list[dict],record_context: Optional[dict]=None, target_col: str = "target", mode: str = "global") -> str:
         """
         takes feature/impact pairs directly and uses Gemini to
         generate a plain-language business summary. 
@@ -67,25 +69,51 @@ class Explainer:
             return ""
 
         try:
-            context_line = ""
-            if record_context:
-                context_line = (
-                    f"\nThe actual category values for this record are {json.dumps(record_context)}. "
-                    f"Note: Sales, Quantity, and Discount were not specified by the user, so they were filled with "
-                    f"dataset averages — mention this explicitly if they appear as major factors, since they reflect "
-                    f"a typical value rather than something specific to this query.\n"
-                )
-            prompt = f"""
-            You are the explainability engine for whyanalyst.ai.
-            Analyze these SHAP feature impact values for an executive dashboard summary:
+            context_line = json.dumps(
+            record_context or {},
+            default=str)
 
-            Feature Contributions:{json.dumps(contributions, indent=2)}
+            prompt = f"""
+            You are a machine learning explainability assistant.
+
+            Target column: {target_col}
+            Explanation type: {mode}
+
+            Feature contributions:
+            {json.dumps(contributions, indent=2)}
+
+            Record context:
             {context_line}
-            Instructions:
-            - Provide a concise 2-3 sentence executive narrative explaining what factors drove the outcome up or pulled it down.
-            - Write in clear business language suitable for non-technical stakeholders.
-            - Do NOT include raw SHAP scores, technical jargon (like 'waterfall', 'base value', 'log-odds'), or markdown bold formatting.
-            - Keep the output as clean plain text.
+
+            Rules:
+            1. Discuss only the specified target column.
+            2. For global explanations, discuss feature importance
+            only, not positive or negative effects.
+            3. For signed explanations, describe contributions
+            relative to the model's baseline prediction.
+            4.For positive and negative explanations, the values
+            represent the average positive or negative SHAP
+            contributions across all explained records.
+            The same feature may appear in both charts.
+            Do not conclude that increasing a feature always increases or decreases the target.
+            5. Do not invent business reasons, trends or causes.
+            6. Do not mention profit or revenue unless it is
+            the target being explained.
+            7. Explain the results in 2-3 simple sentences.
+            8.For positive and negative explanation modes:
+
+            - These charts represent aggregated SHAP contributions
+            across multiple records, not an individual record.
+
+            - Explain positive and negative contributions separately.
+
+            - Clarify that the same feature may contribute in
+            both directions depending on the record.
+
+            - Do not claim that the complete prediction is above
+            or below the baseline based on individual contributions.
+
+            - Never use "this record" unless the mode is local.
             """
 
             response = self.client.models.generate_content(
@@ -129,7 +157,7 @@ class Explainer:
                 return None
             else:
                 df_dir=df_dir.sort_values(by="impact",ascending=True)
-                title="<b>red_flags</b> Top negative Influences"
+                title="<b>red_flags</b> Average downward contributions"
                 color="Reds_r" #reversed red dark to light
         else:
             df_dir = cast(pd.DataFrame,df_dir[df_dir['impact'] > 0].copy()) #cast is used to tell pylance that variable is a dataframe
@@ -138,7 +166,7 @@ class Explainer:
                 return None
             else:
                 df_dir=df_dir.sort_values(by="impact",ascending=False)
-                title="<b>Success factors</b> Top positive Influences"
+                title="<b>Success factors</b> Average upward contributions"
                 color="Greens" #light to green 
         fig=px.bar(df_dir.head(10),x='impact',y='Features',orientation='h',title=title,template='plotly_white',
                    color='impact',color_continuous_scale=color)
