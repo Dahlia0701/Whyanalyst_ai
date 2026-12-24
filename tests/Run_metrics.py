@@ -18,7 +18,7 @@ from src.core.inspector import describe_data
 from src.ml.pipeline import MLPipeline
 from src.ml.predictor import Predictor
 
-DATA_PATH = "data/test_data_large.csv"
+DATA_PATH = "data/test_data.csv"
 
 # ---- 1. Load data (same as app.py /upload step) ----
 loader = Dataloader(DATA_PATH)
@@ -31,7 +31,12 @@ print(f"Columns: {list(df.columns)}\n")
 metadata = describe_data(df)
 
 # ---- 3. Pick target exactly like main.py does ----
-target_col = "Profit" if "Profit" in df.columns else "Sales"
+target_col = input("Enter the target column: ").strip()
+
+if target_col not in df.columns:
+    raise ValueError(
+        f"Invalid target column. Available columns: {list(df.columns)}"
+    )
 print(f"Target column selected (main.py logic): '{target_col}'\n")
 
 # ---- 4. Prepare data with the real MLPipeline ----
